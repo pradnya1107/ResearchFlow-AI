@@ -1,0 +1,15 @@
+
+langgraph
+langchain
+langchain-google-genai
+langchain-community
+langsmith
+duckduckgo-search
+fastapi
+uvicorn
+streamlit
+requests
+python-dotenv
+pydantic
+pytest
+httpx
