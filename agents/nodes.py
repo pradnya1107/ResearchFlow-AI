@@ -1,162 +1,429 @@
 
 import os
+import re
+from urllib.parse import urlparse
+
+import requests
 from dotenv import load_dotenv
+from ddgs import DDGS
 from langchain_google_genai import ChatGoogleGenerativeAI
-from duckduckgo_search import DDGS
 
-load_dotenv()
 
+# Load environment variables
+load_dotenv(override=True)
+
+
+# --------------------------------------------------
+# 1. GEMINI CONFIGURATION
+# --------------------------------------------------
 
 def get_llm():
-    key = os.getenv("GOOGLE_API_KEY", "").strip()
-    if not key:
+    api_key = (
+        os.getenv("GOOGLE_API_KEY")
+        or os.getenv("GEMINI_API_KEY")
+        or ""
+    ).strip()
+
+    if not api_key:
+        print("Gemini API key is missing.")
         return None
 
+    model_name = os.getenv(
+        "GEMINI_MODEL",
+        "gemini-3.5-flash-lite"
+    )
+
+    print("Gemini model selected:", model_name)
+
     return ChatGoogleGenerativeAI(
-        model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
-        google_api_key=key,
+        model=model_name,
+        google_api_key=api_key,
         temperature=0.2
     )
 
 
+# --------------------------------------------------
+# 2. COMMON AI FUNCTION
+# --------------------------------------------------
+
 def ask_ai(prompt):
     llm = get_llm()
+
     if not llm:
         return None
 
     try:
-        return llm.invoke(prompt).content
-    except Exception as e:
-        print("Gemini fallback:", e)
+        response = llm.invoke(prompt)
+        content = response.content
+
+        if isinstance(content, str):
+            return content.strip()
+
+        if isinstance(content, list):
+            text_parts = []
+
+            for block in content:
+                if isinstance(block, dict):
+                    if block.get("type") == "text":
+                        text_parts.append(block.get("text", ""))
+
+                elif hasattr(block, "text"):
+                    text_parts.append(block.text)
+
+            return "\n".join(text_parts).strip()
+
+        return str(content)
+
+    except Exception as error:
+        print("Gemini error:", error)
         return None
 
 
+# --------------------------------------------------
+# 3. PLANNER AGENT
+# --------------------------------------------------
+
 def planner(state):
-    topic = state["topic"]
+    print("\nPlanner Agent started...")
+
+    topic = state.get("topic", "")
 
     prompt = f"""
-    Create a short research plan for: {topic}
-    Give 4 clear research steps.
+    You are a professional research planning agent.
+
+    Create a structured research plan for this topic:
+
+    {topic}
+
+    Requirements:
+    - Provide 5 to 7 research steps.
+    - Cover important concepts and challenges.
+    - Include risks, evidence and practical examples.
+    - Keep each step clear and concise.
+    - Return only the numbered research plan.
     """
 
-    result = ask_ai(prompt)
+    response = ask_ai(prompt)
 
-    plan = (
-        [line.strip("- ") for line in result.splitlines() if line.strip()]
-        if result else [
-            f"Understand the topic: {topic}",
-            "Identify benefits and opportunities",
-            "Identify risks and challenges",
-            "Prepare evidence-based conclusions"
+    if response:
+        plan = [
+            line.strip()
+            for line in response.splitlines()
+            if line.strip()
         ]
-    )
+    else:
+        plan = [
+            f"Understand the fundamentals of {topic}",
+            f"Identify important challenges in {topic}",
+            f"Explore risks and possible solutions",
+            f"Find research papers and reliable sources",
+            f"Analyze evidence and practical applications",
+            f"Prepare the final research report"
+        ]
+
+    print("Research plan created.")
 
     return {
         "plan": plan,
-        "steps": state["steps"] + ["Planner Agent: Research plan created"]
+        "steps": state.get("steps", [])
+        + ["Planner Agent: research plan created"]
     }
 
 
+# --------------------------------------------------
+# 4. RESEARCHER AGENT
+# --------------------------------------------------
+
 def researcher(state):
-    topic = state["topic"]
+    print("\nResearcher Agent started...")
+
+    topic = state.get("topic", "")
     sources = []
+    seen_urls = set()
+    blocked_terms = [
+        "porn", "xxx", "casino", "gambling",
+        "adult games", "online betting"
+    ]
+
+    queries = [
+        f"{topic} research and latest information",
+        f"{topic} NIST guidelines and security",
+        f"{topic} challenges risks and case studies"
+    ]
 
     try:
-        results = DDGS().text(topic, max_results=5)
-        for item in results:
-            title = item.get("title", "")
-            body = item.get("body", "")
-            url = item.get("href", "")
-            sources.append(f"{title}\n{body}\nSource: {url}")
-    except Exception as e:
-        print("Search fallback:", e)
+        with DDGS() as ddgs:
 
-    if not sources:
-        sources = [
-            "DEMO DATA: Research search is unavailable. "
-            "This is illustrative information, not verified live evidence. "
-            "Use a connected search service for real sources."
-        ]
+            for query in queries:
+                results = ddgs.text(
+                    query,
+                    max_results=8
+                )
 
-    findings = "\n\n".join(sources)
+                for result in results:
+                    url = result.get("href", "").strip()
+                    title = result.get("title", "").strip()
+                    body = result.get("body", "").strip()
+
+                    if not url.startswith("https://"):
+                        continue
+
+                    if not title or url in seen_urls:
+                        continue
+
+                    combined_text = (
+                        title + " " + body + " " + url
+                    ).lower()
+
+                    if any(
+                        term in combined_text
+                        for term in blocked_terms
+                    ):
+                        continue
+
+                    domain = urlparse(url).netloc.lower()
+
+                    if not domain:
+                        continue
+
+                    seen_urls.add(url)
+
+                    source = (
+                        f"Title: {title}\n"
+                        f"URL: {url}\n"
+                        f"Summary: {body}"
+                    )
+
+                    sources.append(source)
+
+                    if len(sources) >= 8:
+                        break
+
+                if len(sources) >= 8:
+                    break
+
+    except Exception as error:
+        print("Research search error:", error)
+
+    print(f"Researcher found {len(sources)} sources.")
 
     return {
         "sources": sources,
-        "findings": findings,
-        "steps": state["steps"] + [
-            "Research Agent: Search attempted; findings collected or fallback used"
-        ]
+        "steps": state.get("steps", [])
+        + ["Researcher Agent: source search completed"]
     }
 
 
-def analyst(state):
-    prompt = f"""
-    Analyze this research topic: {state['topic']}
+# --------------------------------------------------
+# 5. SOURCE VERIFICATION AGENT
+# --------------------------------------------------
 
-    Research information:
-    {state['findings']}
+def source_verifier(state):
+    print("\nSource Verification Agent started...")
 
-    Provide:
-    1. Main insights
-    2. Benefits
-    3. Risks
-    4. Limitations
-    """
+    sources = state.get("sources", [])
+    verified_sources = []
+    seen_urls = set()
 
-    result = ask_ai(prompt)
+    for source in sources:
 
-    if not result:
-        result = (
-            f"Analysis of {state['topic']}:\n"
-            "The available findings should be assessed for relevance, "
-            "reliability, benefits, risks and limitations. "
-            "The current demo fallback does not establish verified facts."
+        match = re.search(
+            r"https?://[^\s]+",
+            source
         )
 
+        if not match:
+            continue
+
+        url = match.group(0).rstrip(".,);]")
+
+        if url in seen_urls:
+            continue
+
+        seen_urls.add(url)
+
+        try:
+            response = requests.get(
+                url,
+                timeout=8,
+                allow_redirects=True,
+                headers={
+                    "User-Agent": "Mozilla/5.0 ResearchFlowAI/1.0"
+                }
+            )
+
+            if response.status_code == 200:
+                verified_sources.append(source)
+                print(f"Accessible: {url}")
+
+            else:
+                print(
+                    f"Unavailable ({response.status_code}): {url}"
+                )
+
+        except requests.RequestException as error:
+            print(f"Could not access {url}: {error}")
+
+    print(
+        f"Source verification completed: "
+        f"{len(verified_sources)}/{len(sources)} accessible"
+    )
+
     return {
-        "analysis": result,
-        "steps": state["steps"] + ["Analyst Agent: Findings analyzed"]
+        "sources": verified_sources,
+        "steps": state.get("steps", [])
+        + ["Source Verification Agent: URL accessibility checked"]
     }
 
 
-def writer(state):
+# --------------------------------------------------
+# 6. ANALYST AGENT
+# --------------------------------------------------
+
+def analyst(state):
+    print("\nAnalyst Agent started...")
+
+    topic = state.get("topic", "")
+    plan = state.get("plan", [])
+    sources = state.get("sources", [])
+
+    source_text = "\n\n".join(sources)
+
     prompt = f"""
-    Write a structured research report.
+    You are a professional research analyst.
 
-    Topic: {state['topic']}
-    Plan: {state['plan']}
-    Findings: {state['findings']}
-    Analysis: {state['analysis']}
+    Research Topic:
+    {topic}
 
-    Include introduction, key findings, analysis and conclusion.
-    Clearly distinguish verified evidence from missing information.
+    Research Plan:
+    {plan}
+
+    Available Sources:
+    {source_text}
+
+    Analyze the available source summaries.
+
+    Requirements:
+    1. Identify important findings.
+    2. Explain major risks and challenges.
+    3. Compare relevant points from the sources.
+    4. Identify practical solutions.
+    5. Mention evidence gaps and limitations.
+    6. Do not invent statistics, facts or citations.
+    7. Use only the information provided.
+
+    Write a structured research analysis.
     """
 
-    result = ask_ai(prompt)
+    response = ask_ai(prompt)
 
-    if not result:
-        result = f"""
-# Research Report: {state['topic']}
+    if response:
+        analysis = response
+    else:
+        analysis = (
+            "AI analysis could not be generated. "
+            "Please check the Gemini API configuration. "
+            f"Available source count: {len(sources)}"
+        )
 
-## 1. Introduction
-This report demonstrates a multi-agent research workflow.
-
-## 2. Research Plan
-{chr(10).join('- ' + x for x in state['plan'])}
-
-## 3. Findings
-{state['findings']}
-
-## 4. Analysis
-{state['analysis']}
-
-## 5. Conclusion
-Further verification using reliable sources is recommended.
-This report uses demo fallback content where live research or AI
-generation was unavailable.
-"""
+    print("Analysis completed.")
 
     return {
-        "report": result,
-        "steps": state["steps"] + ["Writer Agent: Final report generated"]
+        "analysis": analysis,
+        "findings": analysis,
+        "steps": state.get("steps", [])
+        + ["Analyst Agent: evidence analysis completed"]
+    }
+
+
+# --------------------------------------------------
+# 7. WRITER AGENT
+# --------------------------------------------------
+
+def writer(state):
+    print("\nWriter Agent started...")
+
+    topic = state.get("topic", "")
+    plan = state.get("plan", [])
+    sources = state.get("sources", [])
+    analysis = state.get("analysis", "")
+
+    source_text = "\n\n".join(sources)
+
+    prompt = f"""
+    You are a professional research report writer.
+
+    Create a detailed and professional research report.
+
+    Topic:
+    {topic}
+
+    Research Plan:
+    {plan}
+
+    Analysis:
+    {analysis}
+
+    Sources:
+    {source_text}
+
+    Use the following structure:
+
+    1. Title
+    2. Executive Summary
+    3. Introduction
+    4. Research Objectives
+    5. Research Methodology
+    6. Key Findings
+    7. Detailed Analysis
+    8. Risks and Challenges
+    9. Recommendations
+    10. Conclusion
+    11. References
+
+    Requirements:
+    - Use clear professional language.
+    - Keep the report well structured.
+    - Use only supported information.
+    - Do not invent facts or statistics.
+    - Include source URLs from the provided sources.
+    - Mention limitations when evidence is insufficient.
+    """
+
+    response = ask_ai(prompt)
+
+    if response:
+        report = response
+    else:
+        report = f"""
+# Research Report: {topic}
+
+## Executive Summary
+
+An automated research report for {topic}.
+
+## Research Plan
+
+{chr(10).join(plan)}
+
+## Analysis
+
+{analysis}
+
+## References
+
+{source_text}
+
+## Conclusion
+
+Gemini report generation was unavailable.
+Please check the API configuration and try again.
+"""
+
+    print("Final research report prepared.")
+
+    return {
+        "report": report,
+        "steps": state.get("steps", [])
+        + ["Writer Agent: final report prepared"]
     }

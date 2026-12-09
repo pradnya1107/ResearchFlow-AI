@@ -1,20 +1,31 @@
 
 from langgraph.graph import StateGraph, START, END
+
 from agents.state import ResearchState
-from agents.nodes import planner, researcher, analyst, writer
+from agents.nodes import (
+    planner,
+    researcher,
+    source_verifier,
+    analyst,
+    writer
+)
 
 
 def build_graph():
     workflow = StateGraph(ResearchState)
 
+    # Register agents
     workflow.add_node("planner", planner)
     workflow.add_node("researcher", researcher)
+    workflow.add_node("source_verifier", source_verifier)
     workflow.add_node("analyst", analyst)
     workflow.add_node("writer", writer)
 
+    # Define execution order
     workflow.add_edge(START, "planner")
     workflow.add_edge("planner", "researcher")
-    workflow.add_edge("researcher", "analyst")
+    workflow.add_edge("researcher", "source_verifier")
+    workflow.add_edge("source_verifier", "analyst")
     workflow.add_edge("analyst", "writer")
     workflow.add_edge("writer", END)
 
