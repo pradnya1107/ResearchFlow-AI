@@ -38,7 +38,9 @@ def get_llm():
     return ChatGoogleGenerativeAI(
         model=model_name,
         google_api_key=api_key,
-        temperature=0.2
+        temperature=0.2,
+        timeout=60,
+        max_retries=1,
     )
 
 
@@ -137,7 +139,8 @@ def planner(state):
 def researcher(state):
     print("\nResearcher Agent started...")
 
-    topic = state.get("topic", "")
+    topic = state.get("topic", "").strip()
+    plan = state.get("plan", [])
     sources = []
     seen_urls = set()
     blocked_terms = [
@@ -145,9 +148,20 @@ def researcher(state):
         "adult games", "online betting"
     ]
 
+    plan_focus = ""
+    if isinstance(plan, list) and plan:
+        first_step = re.sub(r"^\d+[\).\s-]+", "", str(plan[0])).strip()
+        plan_focus = first_step[:80]
+
+    second_query = (
+        f"{topic} {plan_focus}".strip()
+        if plan_focus
+        else f"{topic} overview applications and evidence"
+    )
+
     queries = [
         f"{topic} research and latest information",
-        f"{topic} NIST guidelines and security",
+        second_query,
         f"{topic} challenges risks and case studies"
     ]
 
@@ -158,7 +172,7 @@ def researcher(state):
                 results = ddgs.text(
                     query,
                     max_results=8
-                )
+                ) or []
 
                 for result in results:
                     url = result.get("href", "").strip()
@@ -287,7 +301,12 @@ def analyst(state):
     plan = state.get("plan", [])
     sources = state.get("sources", [])
 
-    source_text = "\n\n".join(sources)
+    plan_text = "\n".join(plan) if plan else "No plan provided."
+    source_text = (
+        "\n\n".join(sources)
+        if sources
+        else "No verified external sources were retrieved."
+    )
 
     prompt = f"""
     You are a professional research analyst.
@@ -296,7 +315,7 @@ def analyst(state):
     {topic}
 
     Research Plan:
-    {plan}
+    {plan_text}
 
     Available Sources:
     {source_text}
@@ -348,7 +367,12 @@ def writer(state):
     sources = state.get("sources", [])
     analysis = state.get("analysis", "")
 
-    source_text = "\n\n".join(sources)
+    plan_text = "\n".join(plan) if plan else "No plan provided."
+    source_text = (
+        "\n\n".join(sources)
+        if sources
+        else "No verified external sources were available."
+    )
 
     prompt = f"""
     You are a professional research report writer.
@@ -359,7 +383,7 @@ def writer(state):
     {topic}
 
     Research Plan:
-    {plan}
+    {plan_text}
 
     Analysis:
     {analysis}

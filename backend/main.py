@@ -1,9 +1,9 @@
-
 import os
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from backend.auth import USERS, login_user, require_role
+from backend.auth import USERS, login_user, resolve_identity
 from agents.graph import run_research
 from memory.database import (
     initialize_db,
@@ -13,8 +13,22 @@ from memory.database import (
 
 app = FastAPI(
     title="ResearchFlow AI API",
-    description="Multi-Agent Research System with RBAC",
+    description="Multi-Agent Research System with Signed-Token RBAC",
     version="1.0.0"
+)
+
+cors_origins = [
+    origin.strip()
+    for origin in os.getenv("CORS_ORIGINS", "*").split(",")
+    if origin.strip()
+]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=cors_origins or ["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 initialize_db()
@@ -45,49 +59,71 @@ def login(data: LoginRequest):
 @app.post("/research")
 def research(
     data: ResearchRequest,
-    x_role: str = Header(default=""),
-    x_username: str = Header(default="user")
+    authorization: str = Header(default=""),
 ):
-    if x_role not in ["admin", "analyst", "viewer"]:
-        raise HTTPException(status_code=403, detail="Access denied")
-
-    if not data.topic.strip():
-        raise HTTPException(status_code=400, detail="Topic is required")
-
-    result = run_research(data.topic)
-
-    save_research(
-        x_username,
-        data.topic,
-        result["report"]
+    username, _ = resolve_identity(
+        ["admin", "analyst", "viewer"],
+        authorization=authorization,
     )
 
+    clean_topic = data.topic.strip()
+    if not clean_topic:
+        raise HTTPException(status_code=400, detail="Topic is required")
+
+    try:
+        result = run_research(clean_topic)
+        save_research(
+            username,
+            clean_topic,
+            result["report"]
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Research workflow error: {exc}"
+        ) from exc
+
     return {
-        "topic": data.topic,
+        "topic": clean_topic,
         "plan": result["plan"],
         "steps": result["steps"],
         "sources": result["sources"],
         "analysis": result["analysis"],
+        "findings": result.get("findings", result["analysis"]),
         "report": result["report"]
     }
 
 
 @app.get("/history")
 def history(
-    x_username: str = Header(default="user"),
-    x_role: str = Header(default="")
+    authorization: str = Header(default=""),
 ):
-    if x_role not in ["admin", "analyst", "viewer"]:
-        raise HTTPException(status_code=403, detail="Access denied")
+    username, _ = resolve_identity(
+        ["admin", "analyst", "viewer"],
+        authorization=authorization,
+    )
 
-    return {"history": get_history(x_username)}
+    try:
+        records = get_history(username)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Database read error: {exc}"
+        ) from exc
+
+    return {"history": records}
 
 
 @app.get("/admin/users")
 def admin_users(
-    x_role: str = Header(default="")
+    authorization: str = Header(default=""),
 ):
-    require_role(["admin"], x_role)
+    resolve_identity(
+        ["admin"],
+        authorization=authorization,
+    )
 
     return {
         "message": "Admin access granted",

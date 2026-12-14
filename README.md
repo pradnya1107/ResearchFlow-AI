@@ -1,262 +1,263 @@
-# ResearchFlow AI
+# 1. ResearchFlow AI
 ### Multi-Agent AI Research Assistant using LangGraph, Gemini, FastAPI & Streamlit
 
-ResearchFlow AI is an AI-powered research assistant that automates research tasks through a multi-agent workflow. It uses LangGraph to coordinate five specialized agents and generates structured research reports using Google Gemini and web search.
+---
 
-## 1. Project Overview
+## 2. Project Overview
 
-ResearchFlow AI helps users research a topic, collect relevant web sources, verify source availability, analyze findings, and generate a final report.
+**ResearchFlow AI** is an end-to-end multi-agent research automation platform that orchestrates five specialized agents using **LangGraph**, generates structured research reports with **Google Gemini** and **DuckDuckGo (`ddgs`)**, enforces **Role-Based Access Control (RBAC)** via **FastAPI** with signed Bearer tokens, persists research history in **SQLite**, and provides an interactive **Streamlit** workspace.
 
-### Key Features
+---
 
-- Five-agent LangGraph architecture
-- Google Gemini LLM integration
-- DuckDuckGo web search integration
-- Source URL accessibility verification
-- AI-generated research analysis and reports
-- FastAPI backend
-- Streamlit interactive frontend
-- Role-Based Access Control (RBAC) demo
-- SQLite research history
-- LangSmith tracing configuration
-- GitHub Actions CI workflow
-- Report download functionality
+## 3. Problem Statement
 
-## 2. Technology Stack
+Conducting structured technical research manually across topic decomposition, web searching, filtering broken URLs, synthesizing evidence, and formatting executive reports is time-consuming. Conversely, relying on a single unguided LLM prompt often produces unstructured output, unverified or broken links, and no role-based access control or persistent history.
 
-| Component | Technology |
-|---|---|
-| Programming Language | Python 3.11 |
-| Agent Orchestration | LangGraph |
-| LLM | Google Gemini |
-| Search | DuckDuckGo Search |
-| Backend | FastAPI |
-| Frontend | Streamlit |
-| Database | SQLite |
-| Tracing | LangSmith |
-| Testing | Pytest |
-| CI/CD | GitHub Actions |
+---
 
-## 3. Multi-Agent Architecture
+## 4. Objectives
 
-The application uses five specialized agents.
+1. Automate topic-to-report research using a deterministic five-agent **LangGraph** workflow.
+2. Separate LLM reasoning (`Planner`, `Analyst`, `Writer`) from live web discovery (`Researcher`) and HTTP reachability checking (`Source Verifier`).
+3. Protect backend routes with **PBKDF2-HMAC-SHA256** password verification, **HMAC-SHA256** signed Bearer tokens, and strict **RBAC** (`Admin`, `Analyst`, `Viewer`).
+4. Persist per-user research reports in **SQLite** and present a dark-navy **Streamlit** dashboard with Markdown downloads.
+5. Support automated **Pytest** verification, **GitHub Actions** CI, **LangSmith** tracing configuration, and **Render** two-service deployment.
 
-1. **Planner Agent:** Creates a structured research plan based on the user's topic.
-2. **Researcher Agent:** Searches the web and collects relevant information and source URLs.
-3. **Source Verifier Agent:** Checks whether collected source URLs are accessible.
-4. **Analyst Agent:** Analyzes the collected research information.
-5. **Writer Agent:** Generates the final structured research report.
+---
 
-### Agent Workflow
+## 5. Technology Stack
 
-```mermaid
-flowchart TD
-    A([User Research Topic]) --> B[Planner Agent]
-    B --> C[Researcher Agent]
-    C --> D[Source Verifier Agent]
-    D --> E[Analyst Agent]
-    E --> F[Writer Agent]
-    F --> G[Final Research Report]
-```
+| Component | Technology | Purpose |
+|---|---|---|
+| Language | Python 3.11 | Core application runtime |
+| Agent Orchestration | LangGraph | Stateful sequential 5-node workflow (`StateGraph`) |
+| LLM | Google Gemini (`langchain-google-genai`) | Planning, analysis, and report generation |
+| Web Search | DuckDuckGo (`ddgs`) | Web source discovery without paid search keys |
+| URL Check | Python `requests` | HTTP `200` reachability check |
+| Backend API | FastAPI + Uvicorn | REST endpoints, Pydantic validation, CORS, RBAC |
+| Security | PBKDF2-HMAC-SHA256 & HMAC-SHA256 | Password hashing & signed Bearer access tokens |
+| Frontend UI | Streamlit | Interactive dashboard & report viewer |
+| Database | SQLite (`sqlite3`) | Local persistent research history |
+| Tracing | LangSmith | LLM and graph execution observability |
+| Testing & CI | Pytest + GitHub Actions | Automated compile & unit/API/UI tests |
+| Deployment Config | Render (`render.yaml`) | Two-service web deployment Blueprint |
 
-## 4. Application Architecture
+---
+
+## 6. Architecture
 
 ```mermaid
 flowchart TD
     U[User] --> UI[Streamlit Frontend]
-    UI --> API[FastAPI Backend]
-    API --> AUTH[Authentication and RBAC]
-    AUTH --> GRAPH[LangGraph Workflow]
-    GRAPH --> P[Planner]
-    P --> R[Researcher]
-    R --> V[Source Verifier]
-    V --> A[Analyst]
-    A --> W[Writer]
-    W --> DB[(SQLite Research History)]
+    UI -->|HTTP + Authorization: Bearer Token| API[FastAPI Backend]
+    API --> AUTH[Signed Token Auth & RBAC]
+    AUTH --> LG[LangGraph StateGraph]
+    LG --> P[Planner] --> R[Researcher] --> V[Source Verifier] --> A[Analyst] --> W[Writer]
+    W --> DB[(SQLite memory/research.db)]
     W --> API
     API --> UI
-    UI --> REPORT[Research Report Download]
-    GRAPH -.-> LS[LangSmith Tracing]
-    R -.-> SEARCH[DuckDuckGo Search]
-    P -.-> GEMINI[Google Gemini]
-    A -.-> GEMINI
-    W -.-> GEMINI
+    UI --> DL[Markdown Report Download]
+    LG -.-> LS[LangSmith Tracing]
 ```
 
-## 5. Role-Based Access Control
+---
 
-The project demonstrates three user roles.
+## 7. Five-Agent Workflow
 
-| Role | Permissions |
-|---|---|
-| Admin | Research, history, and admin user access |
-| Analyst | Research and history |
-| Viewer | Research and history |
+Execution order: **`START → Planner → Researcher → Source Verifier → Analyst → Writer → END`**
 
-Admin-only routes reject unauthorized roles with HTTP 403.
+1. **Planner Agent (`planner`):** Uses Gemini (`ask_ai`) to generate a 5–7 step research plan in `state["plan"]` (or a 6-step deterministic fallback).
+2. **Researcher Agent (`researcher`):** Uses `topic` and `plan[0]` focus across 3 `ddgs` queries to collect up to 8 unique `https://` sources, filtering duplicates and `blocked_terms`.
+3. **Source Verifier Agent (`source_verifier`):** Checks each URL with `requests.get(..., timeout=8)` and retains `status_code == 200` reachable URLs *(checks HTTP reachability only—not factual accuracy or credibility)*.
+4. **Analyst Agent (`analyst`):** Uses Gemini to synthesize findings, risks, comparisons, solutions, and evidence gaps.
+5. **Writer Agent (`writer`):** Uses Gemini to produce an 11-section Markdown report in `state["report"]` (or a structured fallback template).
 
-**Security note:** The current RBAC implementation is a demonstration using role headers. It is not production-grade authentication. Production deployment should use secure authentication, signed tokens, password hashing, and server-side authorization.
+```mermaid
+flowchart TD
+    S([START]) --> P[1. Planner Agent - Gemini]
+    P --> R[2. Researcher Agent - DDGS]
+    R --> V[3. Source Verifier Agent - Requests HTTP 200]
+    V --> A[4. Analyst Agent - Gemini]
+    A --> W[5. Writer Agent - Gemini]
+    W --> E([END])
+```
 
-## 6. Project Structure
+---
+
+## 8. Project Folder Structure
 
 ```text
 ResearchFlow-AI/
-│
-├── agents/
+├── .github/workflows/ci.yml             # Python 3.11 compileall + pytest CI
+├── agents/                              # LangGraph state, 5 nodes, and compiled graph
 │   ├── __init__.py
-│   ├── graph.py
+│   ├── state.py
 │   ├── nodes.py
-│   └── state.py
-│
-├── backend/
+│   └── graph.py
+├── backend/                             # FastAPI REST API + PBKDF2/HMAC RBAC
 │   ├── __init__.py
-│   ├── main.py
-│   └── auth.py
-│
+│   ├── auth.py
+│   └── main.py
+├── docs/                                # Architecture, audit, demo & viva guides
+│   ├── architecture.md
+│   ├── agent_workflow.md
+│   ├── design_decisions.md
+│   ├── P4_EVALUATION_AUDIT.md
+│   ├── P4_DEMO_SCRIPT.md
+│   ├── P4_VIVA_QUESTIONS.md
+│   ├── PROJECT_FILE_GUIDE.md
+│   └── PROJECT_FOLDER_STRUCTURE.md
 ├── frontend/
-│   └── app.py
-│
+│   └── app.py                           # Streamlit UI
 ├── memory/
-│   └── database.py
-│
-├── tests/
+│   ├── __init__.py
+│   └── database.py                      # SQLite research_history persistence
+├── tests/                               # 26 automated Pytest tests
+│   ├── test_agent_nodes.py
 │   ├── test_agent_workflow.py
+│   ├── test_api_and_database.py
 │   ├── test_auth.py
+│   ├── test_frontend_ui.py
 │   └── test_rbac.py
-│
-├── .github/
-│   └── workflows/
-│       └── ci.yml
-│
-├── .env
 ├── .gitignore
+├── render.yaml
 ├── requirements.txt
 └── README.md
 ```
 
-## 7. Installation and Setup
+*(Local `.env`, `venv/`, and `memory/research.db` are excluded from Git via `.gitignore`.)*
 
-### Prerequisites
+---
 
-- Python 3.11
-- Git
-- Google Gemini API key
-
-### Clone Repository
+## 9. Installation Steps (Windows / Python 3.11)
 
 ```bash
 git clone https://github.com/pradnya1107/ResearchFlow-AI.git
 cd ResearchFlow-AI
-```
-
-### Create Virtual Environment
-
-```bash
 python -m venv venv
-```
-
-### Activate Environment (Windows)
-
-```cmd
 venv\Scripts\activate
-```
-
-### Install Dependencies
-
-```bash
 pip install -r requirements.txt
 ```
 
-### Configure Environment Variables
+---
 
-Create a `.env` file in the project root:
+## 10. Environment Variables
+
+Create a `.env` file in the project root (never commit it):
 
 ```env
 GOOGLE_API_KEY=your_google_api_key
 GEMINI_MODEL=gemini-3.5-flash-lite
+AUTH_SECRET_KEY=your_random_secret_key
+API_URL=http://127.0.0.1:8000
 
-LANGSMITH_TRACING=true
-LANGSMITH_API_KEY=your_langsmith_api_key
-LANGSMITH_PROJECT=ResearchFlow-AI
-LANGSMITH_ENDPOINT=https://api.smith.langchain.com
+LANGCHAIN_TRACING_V2=true
+LANGCHAIN_API_KEY=your_langsmith_api_key
+LANGCHAIN_PROJECT=ResearchFlow-AI
+LANGCHAIN_ENDPOINT=https://api.smith.langchain.com
 ```
 
-Never commit `.env` or expose API keys publicly.
+---
 
-## 8. Run the Application
+## 11. Local Demo Login Credentials
 
-### Start FastAPI Backend
+> **Note:** For local academic demonstration only. Passwords are stored as salted PBKDF2-HMAC-SHA256 hashes in `backend/auth.py`.
+
+| Role | Username | Password | `/research` & `/history` | `/admin/users` |
+|---|---|---|---|---|
+| **Admin** | `admin` | `admin123` | Allowed (`200`) | Allowed (`200`) |
+| **Analyst** | `analyst` | `analyst123` | Allowed (`200`) | Forbidden (`403`) |
+| **Viewer** | `viewer` | `viewer123` | Allowed (`200`) | Forbidden (`403`) |
+
+---
+
+## 12. How to Start the Backend
 
 ```bash
+venv\Scripts\activate
 uvicorn backend.main:app --reload
 ```
+- API Root: `http://127.0.0.1:8000`
+- Swagger Docs: `http://127.0.0.1:8000/docs`
 
-API documentation:
+---
 
-http://127.0.0.1:8000/docs
+## 13. How to Start the Frontend
 
-### Start Streamlit Frontend
-
-Open another terminal:
-
+Open a second terminal:
 ```bash
+venv\Scripts\activate
 streamlit run frontend/app.py
 ```
+- Streamlit UI: `http://localhost:8501`
 
-Application URL:
+---
 
-http://localhost:8501
+## 14. API Endpoint Documentation
 
-## 9. Demo Login Credentials
+| Endpoint | Method | Auth / Role | Request | Response (`200 OK`) |
+|---|---|---|---|---|
+| `/` | `GET` | Public | None | `{"app": "ResearchFlow AI", "status": "online"}` |
+| `/health` | `GET` | Public | None | `{"status": "healthy"}` |
+| `/login` | `POST` | Public | `{"username", "password"}` | `{"username", "role", "token"}` |
+| `/research` | `POST` | Bearer (`admin`/`analyst`/`viewer`) | `{"topic"}` | `topic`, `plan`, `steps`, `sources`, `analysis`, `findings`, `report` |
+| `/history` | `GET` | Bearer (`admin`/`analyst`/`viewer`) | None | `{"history": [[id, topic, report, created_at], ...]}` |
+| `/admin/users` | `GET` | Bearer (`admin` only) | None | `{"message", "users": [{"username", "role"}, ...]}` |
 
-| Role | Username | Password |
-|---|---|---|
-| Admin | admin | admin123 |
-| Analyst | analyst | analyst123 |
-| Viewer | viewer | viewer123 |
+---
 
-These are demonstration credentials only. Do not use them in production.
+## 15. Authentication and RBAC
 
-## 10. Testing
+- `POST /login` verifies credentials against salted **PBKDF2-HMAC-SHA256** hashes and returns an **HMAC-SHA256 signed token** containing `sub`, `role`, and `exp`.
+- All protected routes (`/research`, `/history`, `/admin/users`) call `resolve_identity()`, which **strictly requires `Authorization: Bearer <token>`**.
+- Missing, malformed, expired, or tampered tokens return **`401 Unauthorized`**.
+- `X-Role` and `X-Username` headers are **never trusted**: `X-Role: admin` without a valid Admin Bearer token returns `401`, and a Viewer Bearer token combined with `X-Role: admin` returns `403 Forbidden` on `/admin/users`.
 
-Run the test suite:
+---
+
+## 16. Testing Instructions
 
 ```bash
+venv\Scripts\activate
+python -m compileall -q agents backend frontend memory
 python -m pytest -v
 ```
+- Verified local result: **26 passed, 0 failed, 0 skipped** across 6 test files (mocking external Gemini, DDGS, and HTTP requests).
 
-Latest local test result:
+---
 
-**12 tests passed.**
+## 17. Render Deployment Instructions
 
-The tests cover the agent workflow, login authentication, role permissions, and health endpoint.
+`render.yaml` configures two Render Web Services from this single repository:
 
-## 11. LangSmith Tracing
+1. **Backend (`researchflow-backend`):**
+   - Build: `pip install -r requirements.txt`
+   - Start: `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`
+   - Health Check: `/health`
+   - Env Vars: `GOOGLE_API_KEY`, `GEMINI_MODEL`, `AUTH_SECRET_KEY` (auto-generated), `LANGCHAIN_TRACING_V2`, `LANGCHAIN_API_KEY`, `LANGCHAIN_PROJECT`, `LANGCHAIN_ENDPOINT`
+2. **Frontend (`researchflow-frontend`):**
+   - Build: `pip install -r requirements.txt`
+   - Start: `streamlit run frontend/app.py --server.address 0.0.0.0 --server.port $PORT`
+   - Env Var: `API_URL` (set to your deployed backend service URL)
+3. **Free-Tier Storage Caveat:** Render free-tier containers use ephemeral disks, so `memory/research.db` resets on restarts/redeploys unless backed by a persistent disk or PostgreSQL.
 
-LangSmith is configured to trace LLM and workflow execution when valid API credentials and tracing settings are provided.
+---
 
-Set the environment variables in `.env`, execute a research task, and inspect the `ResearchFlow-AI` project in LangSmith.
+## 18. Known Limitations
 
-Tracing should be verified in the LangSmith dashboard before claiming successful trace capture.
+- Demo user store is hardcoded to 3 accounts in `backend/auth.py` (no user registration/DB management or token revocation list).
+- `viewer` can execute `/research` and view personal `/history` per current application policy (only `/admin/users` is blocked with `403`).
+- `source_verifier` checks HTTP `200` reachability only, not factual correctness; `researcher` uses DDGS snippets rather than full HTML scraping.
+- `st.status` displays static stage text while `POST /research` runs synchronously.
+- No labeled evaluation dataset exists, so numerical research accuracy is not established.
+- LangSmith tracing and Render deployment require live external credentials/network to verify online.
 
-## 12. GitHub Repository
+---
 
-Repository:
+## 19. Future Improvements
 
-https://github.com/pradnya1107/ResearchFlow-AI
-
-The project uses feature branches, commits, pull requests, and GitHub Actions CI checks.
-
-## 13. Future Improvements
-
-- Production-grade JWT authentication
-- Secure password hashing
-- Public cloud deployment
-- Improved source credibility verification
-- Real-time agent execution progress
-- More advanced research analytics
-- Enhanced report export formats
-
-## 14. Conclusion
-
-ResearchFlow AI demonstrates how multiple specialized AI agents can collaborate through LangGraph to automate research. By integrating Gemini, web search, FastAPI, Streamlit, SQLite, and LangSmith, the project provides an end-to-end AI research application with a role-based demonstration workflow.
+- Persistent user database with registration, password rotation, and token revocation
+- Option to restrict `Viewer` to read-only `/history`
+- PostgreSQL persistence for cloud deployments
+- Live SSE/WebSocket streaming of LangGraph node transitions (`graph.stream()`)
+- Full webpage extraction and automated citation/faithfulness evaluation
