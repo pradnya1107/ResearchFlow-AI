@@ -36,5 +36,5 @@ jobs:
       
       - name: Run tests
         run: |
-          python -m pytest -v
+          run: python -m pytest -v
 
